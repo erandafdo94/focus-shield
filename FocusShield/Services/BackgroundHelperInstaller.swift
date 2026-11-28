@@ -4,6 +4,7 @@ import Foundation
 
 @MainActor
 final class BackgroundHelperInstaller: ObservableObject {
+    private static let launchAgentLabel = "com.example.FocusShield.agent"
     private static let hostsAgentLabel = "com.example.FocusShield.hosts-agent"
 
     @Published private(set) var isInstalled = false
@@ -11,7 +12,13 @@ final class BackgroundHelperInstaller: ObservableObject {
 
     private var launchAgentURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents/com.example.FocusShield.agent.plist")
+            .appendingPathComponent("Library/LaunchAgents/\(Self.launchAgentLabel).plist")
+    }
+
+    private var launchAgentExecutableURL: URL {
+        FocusStateStore.applicationSupportDirectory
+            .appendingPathComponent("Helpers", isDirectory: true)
+            .appendingPathComponent("FocusShieldAgent")
     }
 
     private var hostsAgentExecutableURL: URL {
@@ -47,19 +54,46 @@ final class BackgroundHelperInstaller: ObservableObject {
     }
 
     func refreshStatus() {
-        isInstalled = FileManager.default.fileExists(atPath: launchAgentURL.path)
-            && FileManager.default.fileExists(atPath: hostsAgentExecutableURL.path)
-            && FileManager.default.fileExists(atPath: hostsAgentPlistURL.path)
+        isInstalled = FileManager.default.isExecutableFile(atPath: launchAgentExecutableURL.path)
+            && FileManager.default.isExecutableFile(atPath: hostsAgentExecutableURL.path)
+            && hasConfiguration(
+                at: launchAgentURL,
+                label: Self.launchAgentLabel,
+                arguments: [launchAgentExecutableURL.path, "--agent"]
+            )
+            && hasConfiguration(
+                at: hostsAgentPlistURL,
+                label: Self.hostsAgentLabel,
+                arguments: [
+                    hostsAgentExecutableURL.path,
+                    "--hosts-agent",
+                    FocusStateStore.applicationSupportDirectory.path
+                ]
+            )
+    }
+
+    private func hasConfiguration(at url: URL, label: String, arguments: [String]) -> Bool {
+        guard let data = try? Data(contentsOf: url),
+              let propertyList = try? PropertyListSerialization.propertyList(
+                from: data,
+                options: [],
+                format: nil
+              ) as? [String: Any] else {
+            return false
+        }
+        return propertyList["Label"] as? String == label
+            && propertyList["ProgramArguments"] as? [String] == arguments
     }
 
     private func installLaunchAgent(helperURL: URL) throws {
+        try installUserHelper(from: helperURL)
         try FileManager.default.createDirectory(
             at: launchAgentURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
         let propertyList: [String: Any] = [
-            "Label": "com.example.FocusShield.agent",
-            "ProgramArguments": [helperURL.path, "--agent"],
+            "Label": Self.launchAgentLabel,
+            "ProgramArguments": [launchAgentExecutableURL.path, "--agent"],
             "RunAtLoad": true,
             "KeepAlive": true,
             "ProcessType": "Interactive"
@@ -74,6 +108,21 @@ final class BackgroundHelperInstaller: ObservableObject {
         let domain = "gui/\(getuid())"
         _ = try? runLaunchctl(["bootout", domain, launchAgentURL.path], requireSuccess: false)
         try runLaunchctl(["bootstrap", domain, launchAgentURL.path], requireSuccess: true)
+    }
+
+    private func installUserHelper(from sourceURL: URL) throws {
+        let fileManager = FileManager.default
+        let directory = launchAgentExecutableURL.deletingLastPathComponent()
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let stagedURL = directory.appendingPathComponent(".FocusShieldAgent-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: stagedURL) }
+
+        try fileManager.copyItem(at: sourceURL, to: stagedURL)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stagedURL.path)
+        // Replace the executable atomically without depending on the app bundle's location.
+        guard rename(stagedURL.path, launchAgentExecutableURL.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     private func installHostsAgent(helperURL: URL) throws {

@@ -132,6 +132,7 @@ final class FocusBlockManager: ObservableObject {
     }
 
     func startTimedFocus() {
+        guard !state.isActive() else { return }
         guard hasBlockedItems else {
             errorMessage = "Add at least one app or website before starting focus."
             return
@@ -152,6 +153,50 @@ final class FocusBlockManager: ObservableObject {
         reconcileAndEnforce()
     }
 
+    @discardableResult
+    func addSchedule(_ schedule: FocusSchedule) -> Bool {
+        guard canEditBlockList else { return false }
+        guard hasBlockedItems else {
+            errorMessage = "Add at least one app or website before saving a schedule."
+            return false
+        }
+        guard schedule.startMinute != schedule.endMinute,
+              schedule.date != nil || !schedule.weekdays.isEmpty else {
+            errorMessage = "Choose at least one day and different start and end times."
+            return false
+        }
+        var updated = state
+        updated.schedules.append(schedule)
+        return saveSchedules(updated)
+    }
+
+    func removeSchedule(_ schedule: FocusSchedule) {
+        guard canEditBlockList else { return }
+        var updated = state
+        updated.schedules.removeAll { $0.id == schedule.id }
+        _ = saveSchedules(updated)
+    }
+
+    func setScheduleEnabled(_ schedule: FocusSchedule, enabled: Bool) {
+        guard canEditBlockList else { return }
+        var updated = state
+        guard let index = updated.schedules.firstIndex(where: { $0.id == schedule.id }) else { return }
+        updated.schedules[index].isEnabled = enabled
+        _ = saveSchedules(updated)
+    }
+
+    private func saveSchedules(_ updated: FocusShieldState) -> Bool {
+        do {
+            try FocusStateStore.save(updated)
+            state = updated
+            reconcileAndEnforce()
+            return true
+        } catch {
+            errorMessage = "Couldn’t save the schedule: \(error.localizedDescription)"
+            return false
+        }
+    }
+
     private func beginMonitoring() {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -170,6 +215,8 @@ final class FocusBlockManager: ObservableObject {
     }
 
     private func reconcileAndEnforce() {
+        // Publish on each tick so scheduled transitions and the countdown redraw.
+        objectWillChange.send()
         let previousState = state
         state.reconcileExpiration()
         if state != previousState {
@@ -191,7 +238,7 @@ final class FocusBlockManager: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard
                 let self,
-                self.state.isManualFocusActive(),
+                self.state.isActive(),
                 !self.state.blockedDomains.isEmpty
             else {
                 return

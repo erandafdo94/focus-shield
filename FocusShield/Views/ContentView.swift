@@ -1,24 +1,61 @@
 import AppKit
 import SwiftUI
 
+// Select the property wrapper explicitly on SDKs that also provide a State macro.
+private typealias ViewState<Value> = SwiftUI.State<Value>
+
 struct ContentView: View {
     @ObservedObject var focusManager: FocusBlockManager
     @ObservedObject var helperInstaller: BackgroundHelperInstaller
 
-    @State private var domainInput = ""
+    @ViewState private var domainInput = ""
+    @ViewState private var scheduleWeekdays: Set<Int> = [2, 3, 4, 5, 6]
+    @ViewState private var scheduleStart = Calendar.current.date(bySettingHour: 21, minute: 0, second: 0, of: Date())!
+    @ViewState private var scheduleEnd = Calendar.current.date(bySettingHour: 23, minute: 0, second: 0, of: Date())!
+    @ViewState private var scheduleDate = Date()
+    @ViewState private var repeatsWeekly = true
+    @ViewState private var selectedSection = Section.automatic
+
+    private enum Section: String, CaseIterable, Identifiable {
+        case timer = "Timer"
+        case automatic = "Automatic Timer"
+        case blockList = "Block List"
+
+        var id: Self { self }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
+        VStack(spacing: 0) {
+            VStack(spacing: 16) {
                 header
-                setupCard
-                focusCard
-                blockListCard
-                privacyNote
+                Picker("Section", selection: $selectedSection) {
+                    ForEach(Section.allCases) { section in
+                        Text(section.rawValue).tag(section)
+                    }
+                }
+                .pickerStyle(.segmented)
             }
             .frame(maxWidth: 680)
             .padding(28)
             .frame(maxWidth: .infinity)
+            Divider()
+            ScrollView {
+                VStack(spacing: 20) {
+                    switch selectedSection {
+                    case .timer:
+                        focusCard
+                    case .automatic:
+                        scheduleCard
+                    case .blockList:
+                        blockListCard
+                    }
+                    setupCard
+                    privacyNote
+                }
+                .frame(maxWidth: 680)
+                .padding(28)
+                .frame(maxWidth: .infinity)
+            }
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .alert("Focus Shield", isPresented: errorBinding) {
@@ -48,6 +85,9 @@ struct ContentView: View {
                 Text("Focus Shield")
                     .font(.largeTitle.bold())
                 Text("A quieter Mac for study time")
+                    .foregroundStyle(.secondary)
+                Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development") · Automatic schedules")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -172,7 +212,7 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Label("This timed session cannot be stopped early.", systemImage: "lock.fill")
+            Label("Blocking ends automatically. Active sessions and schedules are locked.", systemImage: "lock.fill")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
         }
@@ -180,7 +220,112 @@ struct ContentView: View {
     }
 
     private var activeFocusTitle: String {
-        "Focus is active"
+        focusManager.state.isScheduledFocusActive() ? "Scheduled focus is active" : "Focus is active"
+    }
+
+    private var scheduleCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("Automatic Timer", systemImage: "calendar.badge.clock")
+                .font(.title2.bold())
+            Text("Use your saved block list automatically at these times. Times follow this Mac’s local time zone.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if !helperInstaller.isInstalled {
+                Label("Install the helpers below to run schedules with the app closed and block websites.", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            ForEach(focusManager.state.schedules) { schedule in
+                HStack {
+                    Toggle(isOn: Binding(
+                        get: { schedule.isEnabled },
+                        set: { focusManager.setScheduleEnabled(schedule, enabled: $0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(scheduleDays(schedule)).fontWeight(.medium)
+                            Text("\(timeText(schedule.startMinute)) – \(timeText(schedule.endMinute))\(schedule.endMinute < schedule.startMinute ? " (next day)" : "")")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    removeButton("Delete schedule") { focusManager.removeSchedule(schedule) }
+                }
+            }
+            Divider()
+            Picker("Repeat", selection: $repeatsWeekly) {
+                Text("Weekly").tag(true)
+                Text("Once on a date").tag(false)
+            }
+            .pickerStyle(.segmented)
+            if repeatsWeekly {
+                HStack(spacing: 6) {
+                    ForEach([2, 3, 4, 5, 6, 7, 1], id: \.self) { day in
+                        Toggle(Calendar.current.shortWeekdaySymbols[day - 1], isOn: Binding(
+                            get: { scheduleWeekdays.contains(day) },
+                            set: { selected in
+                                if selected { scheduleWeekdays.insert(day) }
+                                else { scheduleWeekdays.remove(day) }
+                            }
+                        ))
+                        .toggleStyle(.button)
+                    }
+                }
+            } else {
+                DatePicker("Date", selection: $scheduleDate, in: Date()..., displayedComponents: .date)
+            }
+            HStack {
+                DatePicker("From", selection: $scheduleStart, displayedComponents: .hourAndMinute)
+                DatePicker("To", selection: $scheduleEnd, displayedComponents: .hourAndMinute)
+            }
+            Text("An earlier end time finishes the next day. Chrome closes when website blocking starts; save your work before scheduled focus.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Add Schedule") {
+                let schedule = FocusSchedule(
+                    weekdays: scheduleWeekdays,
+                    startMinute: minuteOfDay(scheduleStart),
+                    endMinute: minuteOfDay(scheduleEnd),
+                    date: repeatsWeekly ? nil : scheduleDate
+                )
+                if let date = schedule.date,
+                   !isFutureOrActive(schedule, date: date) {
+                    focusManager.errorMessage = "Choose a date and time that has not already ended."
+                } else {
+                    focusManager.addSchedule(schedule)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .disabled(!focusManager.hasBlockedItems || minuteOfDay(scheduleStart) == minuteOfDay(scheduleEnd)
+                      || (repeatsWeekly && scheduleWeekdays.isEmpty))
+            if focusManager.isActive {
+                Text("Schedules can be changed after the current focus block ends.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .disabled(focusManager.isActive)
+        .focusCardStyle()
+    }
+
+    private func minuteOfDay(_ date: Date) -> Int {
+        Calendar.current.component(.hour, from: date) * 60 + Calendar.current.component(.minute, from: date)
+    }
+
+    private func isFutureOrActive(_ schedule: FocusSchedule, date: Date) -> Bool {
+        let calendar = Calendar.current
+        let endDay = calendar.date(byAdding: .day, value: schedule.endMinute < schedule.startMinute ? 1 : 0, to: date)!
+        let end = calendar.date(bySettingHour: schedule.endMinute / 60, minute: schedule.endMinute % 60, second: 0, of: endDay)!
+        return end > Date()
+    }
+
+    private func timeText(_ minute: Int) -> String {
+        Calendar.current.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: Date())!
+            .formatted(date: .omitted, time: .shortened)
+    }
+
+    private func scheduleDays(_ schedule: FocusSchedule) -> String {
+        if let date = schedule.date { return date.formatted(date: .abbreviated, time: .omitted) }
+        return "Weekly: " + [2, 3, 4, 5, 6, 7, 1].filter { schedule.weekdays.contains($0) }
+            .map { Calendar.current.shortWeekdaySymbols[$0 - 1] }.joined(separator: ", ")
     }
 
     private var blockListCard: some View {

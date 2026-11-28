@@ -5,12 +5,30 @@
 # Build outputs and caches
 /Build/
 /build/
+/Release/
 DerivedData/
 .build/
 *.xcarchive
 *.xcresult
 *.dSYM/
 
+# Local release installers
+/FocusShield-*-AppleSilicon.pkg
+
 # Xcode user settings
 xcuserdata/
 *.xcuserstate
+
+# Swift Package Manager
+.swiftpm/
+Package.resolved
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Secrets / local env
+.env
+*.p12
+*.mobileprovision

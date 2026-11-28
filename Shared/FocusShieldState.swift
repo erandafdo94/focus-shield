@@ -8,6 +8,35 @@ struct BlockedApplication: Codable, Equatable, Hashable, Identifiable {
     var id: String { bundleIdentifier }
 }
 
+struct FocusSchedule: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var weekdays: Set<Int> // Calendar weekdays: Sunday = 1, Saturday = 7.
+    var startMinute: Int
+    var endMinute: Int
+    var date: Date? = nil // nil repeats weekly; otherwise runs on this local date.
+    var isEnabled = true
+
+    func activeInterval(at now: Date, calendar: Calendar = .current) -> DateInterval? {
+        guard isEnabled, (0..<1440).contains(startMinute),
+              (0..<1440).contains(endMinute), startMinute != endMinute else { return nil }
+        // An overnight window belongs to its starting day.
+        for offset in [-1, 0] {
+            guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now)) else { continue }
+            if let date {
+                guard calendar.isDate(day, inSameDayAs: date) else { continue }
+            } else {
+                guard weekdays.contains(calendar.component(.weekday, from: day)) else { continue }
+            }
+            guard let endDay = calendar.date(byAdding: .day, value: endMinute < startMinute ? 1 : 0, to: day),
+                  let start = calendar.date(bySettingHour: startMinute / 60, minute: startMinute % 60, second: 0, of: day),
+                  let end = calendar.date(bySettingHour: endMinute / 60, minute: endMinute % 60, second: 0, of: endDay),
+                  end > start else { continue }
+            if start <= now && now < end { return DateInterval(start: start, end: end) }
+        }
+        return nil
+    }
+}
+
 struct FocusShieldState: Codable, Equatable {
     enum Mode: String, Codable {
         case inactive
@@ -19,6 +48,11 @@ struct FocusShieldState: Codable, Equatable {
     var blockedDomains: [String] = []
     var mode: Mode = .inactive
     var endDate: Date?
+    var schedules: [FocusSchedule] = []
+
+    func isScheduledFocusActive(at date: Date = Date()) -> Bool {
+        schedules.contains { $0.activeInterval(at: date) != nil }
+    }
 
     func isManualFocusActive(at date: Date = Date()) -> Bool {
         switch mode {
@@ -30,11 +64,12 @@ struct FocusShieldState: Codable, Equatable {
     }
 
     func isActive(at date: Date = Date()) -> Bool {
-        isManualFocusActive(at: date)
+        isManualFocusActive(at: date) || isScheduledFocusActive(at: date)
     }
 
     func activeEndDate(at date: Date = Date()) -> Date? {
-        isManualFocusActive(at: date) ? endDate : nil
+        let scheduledEnds = schedules.compactMap { $0.activeInterval(at: date)?.end }
+        return (scheduledEnds + (isManualFocusActive(at: date) ? [endDate].compactMap { $0 } : [])).max()
     }
 
     mutating func reconcileExpiration(at date: Date = Date()) {
@@ -54,6 +89,7 @@ struct FocusShieldState: Codable, Equatable {
         case blockedDomains
         case mode
         case endDate
+        case schedules
     }
 
     init() {}
@@ -64,6 +100,7 @@ struct FocusShieldState: Codable, Equatable {
         blockedDomains = try container.decodeIfPresent([String].self, forKey: .blockedDomains) ?? []
         mode = try container.decodeIfPresent(Mode.self, forKey: .mode) ?? .inactive
         endDate = try container.decodeIfPresent(Date.self, forKey: .endDate)
+        schedules = try container.decodeIfPresent([FocusSchedule].self, forKey: .schedules) ?? []
     }
 }
 

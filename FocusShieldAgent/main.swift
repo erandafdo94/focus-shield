@@ -19,6 +19,7 @@ if let stateDirectoryIndex = CommandLine.arguments.firstIndex(of: "--hosts-agent
 private final class BackgroundAgent {
     private var timer: Timer?
     private var launchObserver: NSObjectProtocol?
+    private var scheduledFocusWasActive = false
 
     func run() {
         enforce()
@@ -37,6 +38,18 @@ private final class BackgroundAgent {
 
     private func enforce() {
         let state = FocusStateStore.load()
+        let scheduledActive = state.isScheduledFocusActive()
+        if scheduledActive && !scheduledFocusWasActive && !state.blockedDomains.isEmpty {
+            // Allow the hosts daemon to apply the new block before clearing Chrome connections.
+            Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { _ in
+                let current = FocusStateStore.load()
+                guard current.isScheduledFocusActive(), !current.blockedDomains.isEmpty else { return }
+                for application in NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome") {
+                    application.forceTerminate()
+                }
+            }
+        }
+        scheduledFocusWasActive = scheduledActive
         guard state.isActive() else { return }
         ApplicationBlocker.enforce(
             state: state,
